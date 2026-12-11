@@ -5889,7 +5889,7 @@ class model:
             Whether partial derivatives of power spectral density wrt noise parameters
             should be computed. Default is False.
         set_spsd : bool, optional
-            Whether covariance matrix of formal errors of noise model PSD should be
+            Whether covariance matrix and formal errors of noise model PSD should be
             computed. Default is False.
 
         """
@@ -6987,8 +6987,9 @@ class model:
                         m[d].n[1].Q = np.dot(m[d].Fi*m[d].n[1].Q, m[d].Fi.T)
                         m[d].Q = m[d].n[1].Q + np.diag(m[d].n[0].Q)
                     m[d].v = m[d].r.y - m[d].yc
-                    m[d].P = np.dot(m[d].F.T*m[d].P, m[d].F)
-                    m[d].Pv = np.dot(m[d].P, m[d].v)
+                    if (finalize):
+                        m[d].P = np.dot(m[d].F.T*m[d].P, m[d].F)
+                        m[d].Pv = np.dot(m[d].P, m[d].v)
                     m[d].y2x = np.dot(m[d].y2x, m[d].F)
 
                     del m[d].d, m[d].F, m[d].Fi, m[d].dF
@@ -6999,51 +7000,62 @@ class model:
                 # Set some final attributes of the model
                 #---------------------------------------
 
+                # Formal errors [and covariance matrix] of predicted observations
+                m[d].sc = np.zeros((m[d].r.n))
                 if (finalize):
-
-                    # Covariance matrix and formal errors of predicted observations
                     m[d].Qc = np.zeros((m[d].r.n, m[d].r.n))
-                    m[d].sc = np.zeros((m[d].r.n))
-                    if (m[d].nx > 0):
+                if (m[d].nx > 0):
+                    if (finalize):
                         m[d].Qc = np.dot(m[d].A, np.dot(m[d].Qx, m[d].A.T))
                         m[d].sc = np.sqrt(np.diag(m[d].Qc))
+                    else:
+                        m[d].sc = np.sqrt(np.sum(np.dot(m[d].A, m[d].Qx) * m[d].A, axis=1))
 
-                    # Covariance matrix and formal errors of residuals
-                    if (m[d].nx > 0):
+                # Formal errors [and covariance matrix] of residuals
+                if (m[d].nx > 0):
+                    if (m[d].Q.ndim == 1):
+                        m[d].sv = np.sqrt(m[d].Q - m[d].sc**2)
+                    else:
+                        m[d].sv = np.sqrt(np.diag(m[d].Q) - m[d].sc**2)
+                    if (finalize):
                         if (m[d].Q.ndim == 1):
                             m[d].Qv = np.diag(m[d].Q) - m[d].Qc
                         else:
                             m[d].Qv = m[d].Q - m[d].Qc
-                        m[d].sv = np.sqrt(np.diag(m[d].Qv))
+
+                else:
+                    if (m[d].Q.ndim == 1):
+                        m[d].sv = np.sqrt(m[d].Q)
                     else:
+                        m[d].sv = np.sqrt(np.diag(m[d].Q))
+                    if (finalize):
                         m[d].Qv = m[d].Q
-                        if (m[d].Q.ndim == 1):
-                            m[d].sv = np.sqrt(m[d].Qv)
-                        else:
-                            m[d].sv = np.sqrt(np.diag(m[d].Qv))
-                    
-                    # Normalized residuals
-                    m[d].vn = m[d].v / m[d].sv
-                    
-                    # WRMS of residuals
-                    m[d].wrms = sqrt(np.sum((m[d].v/m[d].sv)**2) / np.sum(1/m[d].sv**2))
-                    
-                    # Set -BIC/2 and evidence if noise parameters were estimated by ML
-                    if (estimator == 'ml'):
-                        m[d].bic = m[d].logl - (m[d].nx+m[d].nb)*log(m[d].r.n)/2
+                
+                # Normalized residuals
+                m[d].vn = m[d].v / m[d].sv
+                
+                # WRMS of residuals
+                m[d].wrms = sqrt(np.sum((m[d].v/m[d].sv)**2) / np.sum(1/m[d].sv**2))
+                
+                # Set -BIC/2 and evidence if noise parameters were estimated by ML
+                if (estimator == 'ml'):
+                    m[d].bic = m[d].logl - (m[d].nx+m[d].nb)*log(m[d].r.n)/2
+                    if (finalize):
                         m[d].E = m[d].logl + ((m[d].nx+m[d].nb)*log(2*pi) - m[d].dN - m[d].dH) / 2
 
-                    # Set -(restricted BIC)/2 and restricted evidence if noise parameters were estimated by REML
-                    elif (estimator == 'reml'):
-                        m[d].bicr = m[d].loglr - m[d].nb*log(m[d].r.n-m[d].nx)/2
+                # Set -(restricted BIC)/2 and restricted evidence if noise parameters were estimated by REML
+                elif (estimator == 'reml'):
+                    m[d].bicr = m[d].loglr - m[d].nb*log(m[d].r.n-m[d].nx)/2
+                    if (finalize):
                         m[d].Er = m[d].loglr + (m[d].nb*log(2*pi) - m[d].dH) / 2
 
-                    # Compute PSD of noise model and of residuals
-                    m[d].set_psd(set_spsd=True, fr=fr)
-                    
-                    # Estimate individual noise components
+                # Compute PSD of noise model and of residuals
+                m[d].set_psd(set_spsd=finalize, fr=fr)
+                
+                # Estimate individual noise components
+                if (finalize):
                     m[d].set_xi()
-
+                    
                 # Print end message
                 if not(quiet):
                     print('    '+str(date())+' : Done!', file=out)
@@ -7109,7 +7121,7 @@ class model:
 
     # Fit deterministic + noise model and iteratively remove outliers
     #----------------------------------------------------------------
-    def fit_iter(m, estimator='reml', method='Newton', prefit_x=True, prefit_b=True, use_mmas=True, hessian='expected', fr=None, use_dirac=False, thr_raw=None, thr_norm=None, thr_mad=None, win_mad=None, thr_abs=None, finalize=True, quiet=False, verbose=False, out=sys.stdout):
+    def fit_iter(m, estimator='reml', method='Newton', prefit_x=True, prefit_b=False, use_mmas=True, hessian='expected', fr=None, use_dirac=False, thr_raw=None, thr_norm=None, thr_mad=None, win_mad=None, thr_abs=None, finalize=True, quiet=False, verbose=False, out=sys.stdout):
     
         """
         Fit deterministic + noise model and iteratively remove outliers
@@ -7207,14 +7219,14 @@ class model:
                 # Fit model
                 m.fit(estimator=estimator, method=method, prefit_x=prefit_x, prefit_b=prefit_b, use_mmas=use_mmas, hessian=hessian, fr=fr, finalize=finalize, quiet=quiet, verbose=verbose, out=out)
                 
-                # If necessary, compute approximate normalized residuals and WRMS assuming VW only
-                # (This should be removed!)
-                if not(finalize):
-                    for d in range(m.nd):
-                        m[d].sv = np.sqrt(m[d].s2*m[d].Q)
-                        m[d].vn = m[d].v / m[d].sv
-                        m[d].wrms = sqrt(np.sum((m[d].v/m[d].sv)**2) / np.sum(1/m[d].sv**2))
-                        m[d].bic = m[d].logl - (m[d].nx+m[d].nb)/2*log(m.r.n)
+                ## If necessary, compute approximate normalized residuals and WRMS assuming VW only
+                ## (This should be removed!)
+                #if not(finalize):
+                    #for d in range(m.nd):
+                        #m[d].sv = np.sqrt(m[d].s2*m[d].Q)
+                        #m[d].vn = m[d].v / m[d].sv
+                        #m[d].wrms = sqrt(np.sum((m[d].v/m[d].sv)**2) / np.sum(1/m[d].sv**2))
+                        #m[d].bic = m[d].logl - (m[d].nx+m[d].nb)/2*log(m.r.n)
 
                 # If necessary, compute running median and MAD of residuals
                 if (thr_mad is not None):
